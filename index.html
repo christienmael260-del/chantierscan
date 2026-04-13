@@ -31,6 +31,8 @@
       --radius-sm: 8px;
     }
 
+    @keyframes spin { to { transform: rotate(360deg); } }
+
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
@@ -529,9 +531,16 @@
 
 <header>
   <div class="logo">Chantier<span>Scan</span></div>
-  <div class="sync-badge" id="sync-badge">
-    <div class="sync-dot"></div>
-    <span id="sync-text">En ligne</span>
+  <div style="display:flex;align-items:center;gap:10px">
+    <button id="btn-refresh" onclick="rafraichir()" title="Rafraîchir les données" style="background:none;border:none;color:var(--muted);cursor:pointer;padding:4px;display:flex;align-items:center">
+      <svg id="refresh-icon" width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+      </svg>
+    </button>
+    <div class="sync-badge" id="sync-badge">
+      <div class="sync-dot"></div>
+      <span id="sync-text">En ligne</span>
+    </div>
   </div>
 </header>
 
@@ -648,6 +657,14 @@
     <div class="config-row">
       <div class="config-label">Nom de la feuille (onglet)</div>
       <input type="text" id="cfg-sheetname" placeholder="Feuille1"/>
+    </div>
+  </div>
+
+  <div class="config-section">
+    <div class="config-section-title">✏️ Apps Script (écriture)</div>
+    <div class="config-row">
+      <div class="config-label">URL du déploiement Apps Script</div>
+      <input type="text" id="cfg-scripturl" placeholder="https://script.google.com/macros/s/.../exec"/>
     </div>
   </div>
 
@@ -807,9 +824,10 @@ async function updateStatus(newStatus) {
   vibrate();
 
   // Sync Google Sheets
-  if (config.apiKey && config.sheetId && navigator.onLine) {
+  if (config.scriptUrl && navigator.onLine) {
     const ok = await pushToSheets(update);
     if (!ok) addToQueue(update);
+    else { document.getElementById('queue-badge').style.display = 'none'; }
   } else {
     addToQueue(update);
   }
@@ -851,13 +869,14 @@ async function fetchAllFromSheets() {
 }
 
 async function pushToSheets(update) {
-  if (!currentRow) return false;
+  if (!config.scriptUrl) return false;
   try {
-    const range  = `${config.sheetName||'Feuille1'}!C${currentRow}:F${currentRow}`;
-    const url    = `https://sheets.googleapis.com/v4/spreadsheets/${config.sheetId}/values/${range}?valueInputOption=USER_ENTERED&key=${config.apiKey}`;
-    const body   = { values: [[update.statut, update.chantier || '', update.date, update.modifie]] };
-    const res    = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    return res.ok;
+    const res = await fetch(config.scriptUrl, {
+      method: 'POST',
+      body: JSON.stringify(update)
+    });
+    const json = await res.json();
+    return json.ok === true;
   } catch(e) { return false; }
 }
 
@@ -882,6 +901,7 @@ async function flushQueue() {
   queue = remaining;
   localStorage.setItem('chantier_queue', JSON.stringify(queue));
   if (!queue.length) {
+    localStorage.setItem('chantier_queue', JSON.stringify(queue));
     document.getElementById('queue-badge').style.display = 'none';
     showToast('☁️ Tout est synchronisé');
   }
@@ -937,11 +957,13 @@ function loadConfig() {
   document.getElementById('cfg-apikey').value    = config.apiKey    || '';
   document.getElementById('cfg-sheetid').value   = config.sheetId   || '';
   document.getElementById('cfg-sheetname').value = config.sheetName || 'Feuille1';
+  document.getElementById('cfg-scripturl').value = config.scriptUrl || '';
 }
 function sauvegarderConfig() {
   config.apiKey    = document.getElementById('cfg-apikey').value.trim();
   config.sheetId   = document.getElementById('cfg-sheetid').value.trim();
   config.sheetName = document.getElementById('cfg-sheetname').value.trim() || 'Feuille1';
+  config.scriptUrl = document.getElementById('cfg-scripturl').value.trim();
   localStorage.setItem('chantier_config', JSON.stringify(config));
   showToast('💾 Configuration sauvegardée');
   if (config.apiKey && config.sheetId) fetchAllFromSheets();
@@ -966,10 +988,31 @@ function showToast(msg, duration = 2500) {
 function vibrate() { if (navigator.vibrate) navigator.vibrate([80, 40, 80]); }
 
 // ═══════════════════════════════════════
+//  RAFRAÎCHISSEMENT
+// ═══════════════════════════════════════
+async function rafraichir() {
+  if (!navigator.onLine) { showToast('❌ Pas de réseau'); return; }
+  if (!config.apiKey || !config.sheetId) { showToast('⚠️ Config incomplète'); return; }
+  const icon = document.getElementById('refresh-icon');
+  icon.style.animation = 'spin 1s linear infinite';
+  await fetchAllFromSheets();
+  icon.style.animation = '';
+}
+
+// Auto-refresh toutes les 30 secondes
+let autoRefreshInterval = null;
+function startAutoRefresh() {
+  if (autoRefreshInterval) clearInterval(autoRefreshInterval);
+  autoRefreshInterval = setInterval(() => {
+    if (navigator.onLine && config.apiKey && config.sheetId) fetchAllFromSheets();
+  }, 30000);
+}
+
+// ═══════════════════════════════════════
 //  INIT
 // ═══════════════════════════════════════
-window.addEventListener('online',  () => { document.getElementById('sync-badge').classList.remove('offline'); document.getElementById('sync-text').textContent = 'En ligne'; flushQueue(); fetchAllFromSheets(); });
-window.addEventListener('offline', () => { document.getElementById('sync-badge').classList.add('offline'); document.getElementById('sync-text').textContent = 'Hors ligne'; });
+window.addEventListener('online',  () => { document.getElementById('sync-badge').classList.remove('offline'); document.getElementById('sync-text').textContent = 'En ligne'; flushQueue(); fetchAllFromSheets(); startAutoRefresh(); });
+window.addEventListener('offline', () => { document.getElementById('sync-badge').classList.add('offline'); document.getElementById('sync-text').textContent = 'Hors ligne'; clearInterval(autoRefreshInterval); });
 
 if (!navigator.onLine) {
   document.getElementById('sync-badge').classList.add('offline');
@@ -980,7 +1023,7 @@ if (queue.length) {
   document.getElementById('queue-count').textContent = queue.length;
 }
 updateStats();
-if (config.apiKey && config.sheetId && navigator.onLine) fetchAllFromSheets();
+if (config.apiKey && config.sheetId && navigator.onLine) { fetchAllFromSheets(); startAutoRefresh(); }
 </script>
 </body>
 </html>
